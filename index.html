@@ -1253,6 +1253,13 @@
     }
     applyPose(H);
   }
+  function tapRipple(x, y) {
+    const d = document.createElement('div');
+    d.style.cssText = 'position:absolute;left:' + x + 'px;top:' + y + 'px;width:34px;height:34px;margin:-17px 0 0 -17px;border:2px solid #7cc4ff;border-radius:50%;pointer-events:none;z-index:60';
+    stage.appendChild(d);
+    const a = d.animate ? d.animate([{ transform: 'scale(0.3)', opacity: 1 }, { transform: 'scale(1.6)', opacity: 0 }], { duration: reduced ? 1 : 420, easing: 'ease-out' }) : null;
+    if (a) a.onfinish = () => d.remove(); else setTimeout(() => d.remove(), 420);
+  }
   function toClient(x, y, iw, ih, mirror) {
     const r = cv.getBoundingClientRect();
     const sc = Math.max(r.width / iw, r.height / ih), w = iw * sc, h = ih * sc;
@@ -1271,7 +1278,7 @@
       S.pinching = false; const dn = S.down; S.down = null;
       firePointer('pointerup', S, S.sm ? S.sm[0] : 0, S.sm ? S.sm[1] : 0, dn.target);
     }
-    S.sm = null; S.lostAt = 0; S.pose = '';
+    S.sm = null; S.lostAt = 0; S.pose = ''; S.ixBent = false; S.hist = [];
     removeHandById(S.pid);
   }
   function processResult(res, iw, ih, mirror) {
@@ -1283,8 +1290,24 @@
       const pose = classify(lm, S.pinching, iw, ih);
       const hp = pose === 'pinch' ? { x: (lm[4].x + lm[8].x) / 2, y: (lm[4].y + lm[8].y) / 2 } : lm[8];
       let [cx, cy] = toClient(hp.x, hp.y, iw, ih, mirror);
-      if (S.sm) { cx = S.sm[0] + (cx - S.sm[0]) * 0.55; cy = S.sm[1] + (cy - S.sm[1]) * 0.55; }
+      /* click con l'indice: lo pieghi e lo riapri in fretta, il puntatore resta dove puntavi */
+      const ixf = flex(lm, 5, 6, 6, 7, iw, ih);
+      if (pose === 'pinch') S.ixBent = false;
+      else if (!S.ixBent && ixf > 45) {
+        S.ixBent = true; S.ixT = now;
+        const hs = S.hist || [];
+        S.ixPos = (hs.filter(h => h.t <= now - 150).pop() || hs[0] || { x: cx, y: cy });
+        S.ixPos = [S.ixPos.x, S.ixPos.y];
+      }
+      if (S.ixBent && S.ixPos) { cx = S.ixPos[0]; cy = S.ixPos[1]; }
+      else if (S.sm) { cx = S.sm[0] + (cx - S.sm[0]) * 0.55; cy = S.sm[1] + (cy - S.sm[1]) * 0.55; }
+      if (!S.ixBent) { (S.hist = S.hist || []).push({ t: now, x: cx, y: cy }); if (S.hist.length > 12) S.hist.shift(); }
       S.sm = [cx, cy]; S.lostAt = 0;
+      let ixClick = false;
+      if (S.ixBent && pose !== 'pinch' && ixf < 28) {
+        S.ixBent = false;
+        ixClick = now - S.ixT < 700;
+      }
       if (pose !== S.pose) { S.pose = pose; setGesture('Mano reale · ' + POSE_LABEL[pose]); }
       const inside = cx >= sr.left && cx <= sr.right && cy >= sr.top && cy <= sr.bottom;
       if (!inside && !S.pinching) { removeHandById(S.pid); return; }
@@ -1307,6 +1330,14 @@
       }
       const HJ = hands.get(S.pid);
       if (HJ) setJoints(HJ, lm, iw, ih);
+      if (ixClick) {
+        const tgt = document.elementFromPoint(cx, cy);
+        if (tgt && stage.contains(tgt)) {
+          tgt.dispatchEvent(new MouseEvent('click', { clientX: cx, clientY: cy, bubbles: true, cancelable: true, view: window }));
+          tapRipple(cx - sr.left, cy - sr.top);
+          setGesture('Click con l\u2019indice');
+        }
+      }
     });
     slots.forEach((S, i) => {
       if (seen[i] || !S.sm) return;
@@ -1333,7 +1364,7 @@
     }
     if (!tHands.checked || !(media && media.srcObject)) return;
     trackVideo = media; tracking = true; lastVT = -1;
-    worldNote.textContent = 'Mani reali attive: mostra la mano alla fotocamera. Pizzica pollice e indice per afferrare.';
+    worldNote.textContent = 'Mani reali attive: mostra la mano alla fotocamera. Pizzica pollice e indice per afferrare, piega e riapri l\u2019indice per cliccare.';
     trackLoop();
   }
   function trackLoop() {
