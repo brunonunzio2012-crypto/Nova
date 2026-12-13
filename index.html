@@ -615,6 +615,7 @@
   }
   function stepPose(H) {
     H.raf = 0;
+    if (H.real) return;
     const tg = POSES[H.state]; let moving = false;
     for (const n in tg) for (let i = 0; i < 3; i++) {
       const d = tg[n][i] - H.cur[n][i];
@@ -623,7 +624,7 @@
     applyPose(H);
     if (moving) H.raf = requestAnimationFrame(() => stepPose(H));
   }
-  function setHand(H, st) { if (H.state !== st) { H.state = st; if (!H.raf) H.raf = requestAnimationFrame(() => stepPose(H)); } }
+  function setHand(H, st) { if (H.state !== st) { H.state = st; if (!H.real && !H.raf) H.raf = requestAnimationFrame(() => stepPose(H)); } }
   function getHand(id) {
     let H = hands.get(id);
     if (!H) { H = createHand(); hands.set(id, H); applyPose(H); }
@@ -1229,6 +1230,29 @@
     if (ext(8, 6) && !ext(12, 10) && !ext(16, 14) && !ext(20, 18)) return 'point';
     return 'open';
   }
+  /* articolazioni reali: l'angolo di flessione di ogni giuntura (0 = dritta), in 3D, passa alle dita della mano virtuale */
+  const FING_LM = { index: [5, 6, 7, 8], middle: [9, 10, 11, 12], ring: [13, 14, 15, 16], pinky: [17, 18, 19, 20], thumb: [1, 2, 3, 4] };
+  const MAXF = [90, 110, 85];
+  function flex(lm, a, b, c, d, iw, ih) {
+    const v = (p, q) => [(lm[q].x - lm[p].x) * iw, (lm[q].y - lm[p].y) * ih, ((lm[q].z || 0) - (lm[p].z || 0)) * iw];
+    const u = v(a, b), w = v(c, d), nu = Math.hypot(u[0], u[1], u[2]), nw = Math.hypot(w[0], w[1], w[2]);
+    if (!nu || !nw) return 0;
+    const cs = (u[0] * w[0] + u[1] * w[1] + u[2] * w[2]) / (nu * nw);
+    return Math.acos(Math.max(-1, Math.min(1, cs))) * 180 / Math.PI;
+  }
+  function setJoints(H, lm, iw, ih) {
+    H.real = true;
+    for (const n in FING_LM) {
+      const L = FING_LM[n];
+      const f0 = Math.max(0, flex(lm, 0, L[0], L[0], L[1], iw, ih) - 15);   // l'osso del metacarpo è già un po' inclinato
+      const f1 = flex(lm, L[0], L[1], L[1], L[2], iw, ih);
+      const f2 = flex(lm, L[1], L[2], L[2], L[3], iw, ih);
+      const f = n === 'thumb' ? [flex(lm, 0, 1, 1, 2, iw, ih) * 0.8, f1, f2] : [f0, f1, f2];
+      const t = [POSES.open[n][0] + Math.min(MAXF[0], f[0]), Math.min(MAXF[1], f[1]), Math.min(MAXF[2], f[2])];
+      for (let i = 0; i < 3; i++) H.cur[n][i] += (t[i] - H.cur[n][i]) * 0.5;
+    }
+    applyPose(H);
+  }
   function toClient(x, y, iw, ih, mirror) {
     const r = cv.getBoundingClientRect();
     const sc = Math.max(r.width / iw, r.height / ih), w = iw * sc, h = ih * sc;
@@ -1278,9 +1302,11 @@
           if (dn.moved < 14 && under) under.dispatchEvent(new MouseEvent('click', { clientX: cx, clientY: cy, bubbles: true, cancelable: true, view: window }));
         }
         firePointer('pointermove', S, cx, cy, under);
-        const H = hands.get(S.pid);
-        if (H && !H.pressed && pose === 'point') setHand(H, 'point');
+        const H0 = hands.get(S.pid);
+        if (H0 && !H0.pressed && pose === 'point') setHand(H0, 'point');
       }
+      const HJ = hands.get(S.pid);
+      if (HJ) setJoints(HJ, lm, iw, ih);
     });
     slots.forEach((S, i) => {
       if (seen[i] || !S.sm) return;
